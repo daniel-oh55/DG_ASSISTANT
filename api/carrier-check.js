@@ -35,6 +35,50 @@ function decideStatus(rules) {
   return 'RESTRICTED';
 }
 
+// ?carriers=SKR_HAL,KMTC → ['SKR_HAL','KMTC'] (없거나 비어 있으면 null = 전체 선사)
+function parseCarrierFilter(value) {
+  const list = String(value ?? '')
+    .split(',')
+    .map(s => s.trim().toUpperCase())
+    .filter(s => /^[A-Z0-9_]{1,40}$/.test(s));
+  return list.length ? Array.from(new Set(list)) : null;
+}
+
+// 활성 선사 목록 (carrier_group 기준 1건씩).
+//   규정 행이 1,000건을 넘어 Supabase 기본 행 제한에 걸리지 않도록 1,000건씩 나눠 읽고,
+//   함수 인스턴스가 살아 있는 동안 5분간 메모리에 보관해 매 조회마다 전체 테이블을 읽지 않는다.
+const CARRIER_LIST_TTL_MS = 5 * 60 * 1000;
+const PAGE_SIZE = 1000;
+let carrierListCache = null; // { at, list }
+
+async function loadCarrierList() {
+  if (carrierListCache && Date.now() - carrierListCache.at < CARRIER_LIST_TTL_MS) {
+    return carrierListCache.list;
+  }
+  const map = new Map();
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabaseAdmin
+      .from('dg_carrier_rules')
+      .select('carrier_group, carrier_name')
+      .eq('is_active', true)
+      .order('id', { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    (data || []).forEach(row => {
+      if (!map.has(row.carrier_group)) {
+        map.set(row.carrier_group, {
+          carrier_group: row.carrier_group,
+          carrier_name: row.carrier_name
+        });
+      }
+    });
+    if (!data || data.length < PAGE_SIZE) break;
+  }
+  const list = Array.from(map.values());
+  carrierListCache = { at: Date.now(), list };
+  return list;
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   // 외부 프로그램(운항팀 연동)에서 자유롭게 조회할 수 있도록 CORS 허용 (읽기 전용)
@@ -82,6 +126,13 @@ module.exports = async function handler(req, res) {
       }
     }
 
+    // ── 선사 목록 조회 (화면의 선사 선택 체크박스용) ──
+    //   GET /api/carrier-check?list=1  → { ok, carriers: [{ carrier_group, carrier_name }] }
+    if (req.query.list) {
+      const carriers = await loadCarrierList();
+      return res.status(200).json({ ok: true, carriers });
+    }
+
     const inputUnno = normalizeUNNO(req.query.unno);
 
     if (!inputUnno) {
@@ -91,12 +142,28 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // 1) DG_TABLE에서 기본 DG 정보 조회
-    const { data: dgData, error: dgError } = await supabaseAdmin
-      .from('DG_TABLE')
-      .select('*')
-      .eq('UNNO', inputUnno);
+    // 선택 파라미터: ?carriers=SKR_HAL,KMTC → 해당 선사만 판정 (없으면 전체 선사 — 기존 동작 그대로)
+    const carrierFilter = parseCarrierFilter(req.query.carriers);
 
+    // 1) DG_TABLE 기본 정보  2) 활성 선사 목록  3) 정확한 UNNO 룰 + Class ALL 룰 + COMMON 룰
+    //    세 조회는 서로 의존하지 않으므로 동시에 실행한다.
+    let ruleQuery = supabaseAdmin
+      .from('dg_carrier_rules')
+      .select('*')
+      .eq('is_active', true)
+      .or(`unno.eq.${inputUnno},unno.eq.ALL,unno.eq.COMMON`);
+    if (carrierFilter) ruleQuery = ruleQuery.in('carrier_group', carrierFilter);
+    ruleQuery = ruleQuery
+      .order('carrier_group', { ascending: true })
+      .order('sort_order', { ascending: true });
+
+    const [dgResp, allCarriers, ruleResp] = await Promise.all([
+      supabaseAdmin.from('DG_TABLE').select('*').eq('UNNO', inputUnno),
+      loadCarrierList(),
+      ruleQuery
+    ]);
+
+    const { data: dgData, error: dgError } = dgResp;
     if (dgError) throw dgError;
 
     if (!dgData || dgData.length === 0) {
@@ -110,43 +177,11 @@ module.exports = async function handler(req, res) {
     const classNo = normalizeText(dgItem.Class);
     const mainClass = getMainClass(classNo);
 
-    // 2) 활성화된 선사 그룹 조회
-    // 현재는 룰 테이블에 있는 carrier_group 기준으로 자동 구성
-    // 1,000행씩 나눠 끝까지 읽는다 (규정 행이 1,000행을 넘으면 뒤쪽 선사가 목록에서 빠지는 것 방지)
-    const carrierRows = [];
-    for (let from = 0; from < 20000; from += 1000) {
-      const { data: part, error: carrierError } = await supabaseAdmin
-        .from('dg_carrier_rules')
-        .select('carrier_group, carrier_name')
-        .eq('is_active', true)
-        .order('id', { ascending: true })
-        .range(from, from + 999);
-      if (carrierError) throw carrierError;
-      carrierRows.push(...(part || []));
-      if (!part || part.length < 1000) break;
-    }
+    const carriers = carrierFilter
+      ? allCarriers.filter(c => carrierFilter.includes(String(c.carrier_group).toUpperCase()))
+      : allCarriers;
 
-    const carrierMap = new Map();
-    (carrierRows || []).forEach(row => {
-      if (!carrierMap.has(row.carrier_group)) {
-        carrierMap.set(row.carrier_group, {
-          carrier_group: row.carrier_group,
-          carrier_name: row.carrier_name
-        });
-      }
-    });
-
-    const carriers = Array.from(carrierMap.values());
-
-    // 3) 정확한 UNNO 룰 + Class ALL 룰 조회
-    const { data: ruleRows, error: ruleError } = await supabaseAdmin
-  .from('dg_carrier_rules')
-  .select('*')
-  .eq('is_active', true)
-  .or(`unno.eq.${inputUnno},unno.eq.ALL,unno.eq.COMMON`)
-  .order('carrier_group', { ascending: true })
-  .order('sort_order', { ascending: true });
-
+    const { data: ruleRows, error: ruleError } = ruleResp;
     if (ruleError) throw ruleError;
 
     const results = carriers.map(carrier => {

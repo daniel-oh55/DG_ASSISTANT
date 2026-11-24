@@ -2152,7 +2152,7 @@ function renderCarrierResultFromApi(dgItem, results) {
             </div>` : '';
 
         return `
-            <div class="carrier-result-card ${carrierStatusClass(result.status)}${isOwn ? ' carrier-own' : ''}${detailed ? ' carrier-own-detailed' : ''}">
+            <div class="carrier-result-card ${carrierStatusClass(result.status)}${isOwn ? ' carrier-own' : ''}${detailed ? ' carrier-own-detailed' : ''}" data-carrier="${escapeHtml(result.carrier_group || '')}">
                 <div class="carrier-result-header">
                     <div class="carrier-name">${isOwn ? '⭐ ' : ''}${escapeHtml(result.carrier_name || result.carrier_group)}</div>
                     <div class="carrier-status">${escapeHtml(result.status_label || carrierStatusLabel(result.status))}</div>
@@ -2167,19 +2167,10 @@ function renderCarrierResultFromApi(dgItem, results) {
             </div>`;
     };
 
-    // 자사(SKR/HAL)는 메인, 나머지는 접어두고 정렬: KMTC 먼저, SITC·TSL 맨 뒤
+    // 자사(SKR/HAL)는 메인, 나머지는 '함께 조회할 선사' 체크박스로 선택한 선사만 표시 (KMTC 먼저, SITC·TSL 맨 뒤)
     const ownResults = filteredResults.filter(r => r.carrier_group === 'SKR_HAL');
     const otherResults = filteredResults.filter(r => r.carrier_group !== 'SKR_HAL');
-    const carrierRank = (r) => {
-        const g = (r.carrier_group || '').toUpperCase();
-        const n = (r.carrier_name || '').toUpperCase();
-        const has = (k) => g === k || g.indexOf(k) >= 0 || n.indexOf(k) >= 0;
-        if (has('KMTC')) return 0;     // SKR/HAL 다음에 KMTC
-        if (has('SITC')) return 98;    // SITC 맨 뒤
-        if (has('TSL')) return 99;     // TSL 맨 뒤
-        return 50;                     // 나머지는 기존 순서 유지
-    };
-    otherResults.sort((a, b) => carrierRank(a) - carrierRank(b));
+    otherResults.sort((a, b) => carrierSortRank(a) - carrierSortRank(b));
 
     const ownHtml = ownResults.map(r => buildCarrierCard(r, true)).join('')
         || '<div class="carrier-rule-line muted">자사(SKR/HAL) 결과가 없습니다.</div>';
@@ -2197,23 +2188,17 @@ function renderCarrierResultFromApi(dgItem, results) {
             </div>
         </div>
 
-        <div class="carrier-section-title">🚢 선사별 선적가부 <span class="carrier-section-note">(자사 SKR/HAL 기준)</span></div>
+        <div class="carrier-section-title">🚢 선사별 선적가부 <span class="carrier-section-note">(자사 SKR/HAL + 선택한 선사)</span></div>
         <div class="carrier-own-main">
             ${ownHtml}
         </div>
         ${otherResults.length ? `
         <div class="carrier-others-wrap">
-            <button type="button" class="carrier-others-toggle" id="carrierOthersToggle" aria-expanded="false" onclick="toggleCarrierOthers()">
-                <span class="cot-chevron">▸</span>
-                <span class="cot-label">다른 선사 규정도 참고로 확인하기</span>
-                <span class="cot-count">${otherResults.length}개 선사</span>
-            </button>
-            <div class="carrier-others-panel" id="carrierOthersPanel" hidden>
-                <div class="carrier-result-grid">
-                    ${othersHtml}
-                </div>
-                <div class="carrier-others-notice">ℹ️ 타사(다른 선사) 규정은 변경될 수 있어 <b>참고용</b>입니다. 자세한·최신 규정은 해당 선사에 문의하시기 바랍니다.</div>
+            <div class="carrier-result-grid" id="carrierSelectedGrid">
+                ${othersHtml}
             </div>
+            <div class="carrier-pick-empty" id="carrierPickEmpty" hidden>다른 선사 규정도 보려면 위 <b>함께 조회할 선사</b>에서 선사를 체크하세요. 체크하면 바로 여기에 표시됩니다.</div>
+            <div class="carrier-others-notice" id="carrierOthersNotice">ℹ️ 타사(다른 선사) 규정은 변경될 수 있어 <b>참고용</b>입니다. 자세한·최신 규정은 해당 선사에 문의하시기 바랍니다.</div>
         </div>` : ''}
 
         <div class="carrier-section-title">📍 포트별 선적가부</div>
@@ -2224,6 +2209,9 @@ function renderCarrierResultFromApi(dgItem, results) {
             ※ 선사별 결과는 선사 DG 금지/제한 리스트 기준이며, 포트별 결과는 선적지/양하지/경유지 항구 제한 기준으로 <b>별도 제공</b>됩니다. 실제 선적 전에는 IMDG Code, 터미널 규정, POL/POD 국가 규정, 선박 운항 조건을 함께 확인해야 합니다.
         </div>
     `;
+
+    // '함께 조회할 선사' 체크박스 — 결과 상태(금지/제한/가능) 점 표시 + 선택한 선사 카드만 보이기
+    carrierPickSyncFromResults(filteredResults);
 
     // 포트별 선적제한 자동판정 — 입력 포트별로 SVMS API 조회 후 카드 상태 갱신
     fqRunPortChecks(portEntries, dgItem.UNNO, classNo);
@@ -2301,21 +2289,170 @@ async function fqRunPortChecks(entries, unno, classNo) {
     }
 }
 
-function toggleCarrierOthers() {
-    const panel = document.getElementById('carrierOthersPanel');
-    const btn = document.getElementById('carrierOthersToggle');
-    if (!panel || !btn) return;
-    const willOpen = panel.hasAttribute('hidden');
-    if (willOpen) {
-        panel.removeAttribute('hidden');
-        btn.setAttribute('aria-expanded', 'true');
-        btn.classList.add('open');
-    } else {
-        panel.setAttribute('hidden', '');
-        btn.setAttribute('aria-expanded', 'false');
-        btn.classList.remove('open');
-    }
+// ── '함께 조회할 선사' 체크박스 ──
+//   SKR/HAL(자사)은 항상 표시(체크 고정). 나머지 선사는 사용자가 체크한 것만 결과에 함께 표시.
+//   선택은 브라우저에 기억해 다음 조회에도 유지. 조회 후 체크를 바꾸면 재조회 없이 카드만 보이기/숨기기.
+const CARRIER_PICK_KEY = 'dg_carrier_pick_v1';
+const CARRIER_OWN_GROUP = 'SKR_HAL';
+let carrierPickCarriers = [];   // [{ carrier_group, carrier_name }] — 정렬된 선사 목록 (SKR_HAL 포함)
+let carrierPickStatus = {};     // carrier_group → 마지막 조회 결과 status
+let carrierPickSelected = carrierPickLoadSelected();
+
+// 정렬: SKR/HAL → KMTC → 나머지(기존 순서) → SITC → TSL
+function carrierSortRank(r) {
+    const g = String(r.carrier_group || '').toUpperCase();
+    const n = String(r.carrier_name || '').toUpperCase();
+    const has = (k) => g === k || g.indexOf(k) >= 0 || n.indexOf(k) >= 0;
+    if (g === CARRIER_OWN_GROUP) return -1;
+    if (has('KMTC')) return 0;
+    if (has('SITC')) return 98;
+    if (has('TSL')) return 99;
+    return 50;
 }
+
+function carrierPickLoadSelected() {
+    try {
+        const arr = JSON.parse(localStorage.getItem(CARRIER_PICK_KEY) || '[]');
+        if (Array.isArray(arr)) return new Set(arr.filter(x => typeof x === 'string'));
+    } catch (e) { /* 저장소 사용 불가 시 선택 없음으로 시작 */ }
+    return new Set();
+}
+
+function carrierPickSaveSelected() {
+    try { localStorage.setItem(CARRIER_PICK_KEY, JSON.stringify([...carrierPickSelected])); } catch (e) { /* 무시 */ }
+}
+
+function carrierPickSetCarriers(list) {
+    const seen = new Map();
+    (list || []).forEach(c => {
+        if (c && c.carrier_group && !seen.has(c.carrier_group)) {
+            seen.set(c.carrier_group, { carrier_group: c.carrier_group, carrier_name: c.carrier_name || c.carrier_group });
+        }
+    });
+    carrierPickCarriers = [...seen.values()].sort((a, b) => carrierSortRank(a) - carrierSortRank(b));
+}
+
+function carrierPickOthers() {
+    return carrierPickCarriers.filter(c => c.carrier_group !== CARRIER_OWN_GROUP);
+}
+
+function carrierPickUpdateAllBtn() {
+    const btn = document.getElementById('carrierPickAll');
+    if (!btn) return;
+    const others = carrierPickOthers();
+    btn.hidden = !others.length;
+    const allOn = others.length > 0 && others.every(c => carrierPickSelected.has(c.carrier_group));
+    btn.textContent = allOn ? '전체 해제' : '전체 선택';
+}
+
+function renderCarrierPick() {
+    const box = document.getElementById('carrierPickList');
+    if (!box) return;
+    if (!carrierPickCarriers.length) {
+        box.innerHTML = '<span class="carrier-pick-loading">선사 목록을 불러오지 못했습니다. UNNO를 조회하면 선사 목록이 표시됩니다.</span>';
+        carrierPickUpdateAllBtn();
+        return;
+    }
+    const chip = (c, own) => {
+        const g = c.carrier_group;
+        const st = carrierPickStatus[g];
+        const on = own || carrierPickSelected.has(g);
+        const dot = st
+            ? `<span class="cp-dot cp-dot-${escapeHtml(String(st).toLowerCase())}" title="${escapeHtml(carrierStatusLabel(st))}"></span><span class="cp-sr">${escapeHtml(carrierStatusLabel(st))}</span>`
+            : '';
+        return `<label class="carrier-pick-chip${on ? ' is-on' : ''}${own ? ' is-own' : ''}"${own ? ' title="자사(SKR/HAL)는 항상 표시됩니다"' : ''}>
+            <input type="checkbox" value="${escapeHtml(g)}"${on ? ' checked' : ''}${own ? ' disabled' : ''}>
+            <span class="cp-name">${escapeHtml(c.carrier_name || g)}</span>${dot}
+        </label>`;
+    };
+    const own = carrierPickCarriers.find(c => c.carrier_group === CARRIER_OWN_GROUP)
+        || { carrier_group: CARRIER_OWN_GROUP, carrier_name: 'SKR / HAL' };
+    const hasStatus = Object.keys(carrierPickStatus).length > 0;
+    box.innerHTML = chip(own, true) + carrierPickOthers().map(c => chip(c, false)).join('')
+        + (hasStatus ? `<span class="carrier-pick-legend">
+              <span class="cp-dot cp-dot-prohibited"></span>금지
+              <span class="cp-dot cp-dot-restricted"></span>제한
+              <span class="cp-dot cp-dot-allowed"></span>가능
+          </span>` : '');
+    carrierPickUpdateAllBtn();
+}
+
+// 결과 영역의 타 선사 카드 중 체크한 선사만 표시
+function carrierPickApplyVisibility() {
+    const grid = document.getElementById('carrierSelectedGrid');
+    if (!grid) return;
+    let shown = 0;
+    grid.querySelectorAll('.carrier-result-card[data-carrier]').forEach(card => {
+        const on = carrierPickSelected.has(card.dataset.carrier);
+        card.hidden = !on;
+        if (on) shown++;
+    });
+    grid.hidden = shown === 0;
+    const empty = document.getElementById('carrierPickEmpty');
+    const notice = document.getElementById('carrierOthersNotice');
+    if (empty) empty.hidden = shown !== 0;
+    if (notice) notice.hidden = shown === 0;
+}
+
+function carrierPickOnChange(e) {
+    const input = e.target;
+    if (!input || input.type !== 'checkbox' || input.disabled) return;
+    const g = input.value;
+    if (input.checked) carrierPickSelected.add(g); else carrierPickSelected.delete(g);
+    const chip = input.closest('.carrier-pick-chip');
+    if (chip) chip.classList.toggle('is-on', input.checked);
+    carrierPickSaveSelected();
+    carrierPickUpdateAllBtn();
+    carrierPickApplyVisibility();
+}
+
+function carrierPickToggleAll() {
+    const others = carrierPickOthers();
+    const allOn = others.length > 0 && others.every(c => carrierPickSelected.has(c.carrier_group));
+    others.forEach(c => { if (allOn) carrierPickSelected.delete(c.carrier_group); else carrierPickSelected.add(c.carrier_group); });
+    carrierPickSaveSelected();
+    renderCarrierPick();
+    carrierPickApplyVisibility();
+}
+
+// 조회 결과로 선사별 상태 점 갱신 (선사 목록 API가 실패했으면 결과로 목록 구성)
+function carrierPickSyncFromResults(results) {
+    carrierPickStatus = {};
+    (results || []).forEach(r => { if (r && r.carrier_group) carrierPickStatus[r.carrier_group] = r.status; });
+    const known = new Set(carrierPickCarriers.map(c => c.carrier_group));
+    if ((results || []).some(r => r && r.carrier_group && !known.has(r.carrier_group))) {
+        carrierPickSetCarriers(carrierPickCarriers.concat(results));
+    }
+    renderCarrierPick();
+    carrierPickApplyVisibility();
+}
+
+function carrierPickClearStatus() {
+    if (!Object.keys(carrierPickStatus).length) return;
+    carrierPickStatus = {};
+    renderCarrierPick();
+}
+
+async function loadCarrierPickList() {
+    try {
+        const r = await fetch('/api/carrier-check?list=1');
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.ok && Array.isArray(j.carriers) && j.carriers.length) {
+            carrierPickSetCarriers(j.carriers.concat(carrierPickCarriers));
+        }
+    } catch (e) {
+        console.warn('선사 목록 조회 실패:', e);
+    }
+    renderCarrierPick();
+}
+
+const carrierPickListEl = document.getElementById('carrierPickList');
+if (carrierPickListEl) {
+    carrierPickListEl.addEventListener('change', carrierPickOnChange);
+    loadCarrierPickList();
+}
+const carrierPickAllBtn = document.getElementById('carrierPickAll');
+if (carrierPickAllBtn) carrierPickAllBtn.addEventListener('click', carrierPickToggleAll);
 
 /* ── 상하이(CNSHA) CAS NUMBER 확인 ──
    중국 내하(內河) 금지/제한 위험화학품 목록(2019판, banned 228 + restricted 85)을
@@ -2659,6 +2796,8 @@ async function checkCarrierLoadingPossibility() {
         errorMsg.innerHTML = `<div class="error-msg">UNNO를 입력해 주세요.</div>`;
         return;
     }
+
+    carrierPickClearStatus();   // 이전 UNNO의 상태 점 제거
 
     resultBox.innerHTML = renderLoadingState(
         '선사별 조건을 확인하는 중입니다',
@@ -4865,10 +5004,10 @@ async function fqFetchSkrRules(unnos) {
   const out = [];
   for (const u of list) {
     try {
-      const r = await fetch(`/api/carrier-check?unno=${encodeURIComponent(u)}`);
+      const r = await fetch(`/api/carrier-check?unno=${encodeURIComponent(u)}&carriers=SKR_HAL`);
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) continue;
-      const skr = (j.results || []).find(x => x.carrier_group === 'SKR_HAL');
+      const skr =(j.results || []).find(x => x.carrier_group === 'SKR_HAL');
       if (!skr) continue;
       out.push({
         unno: u,

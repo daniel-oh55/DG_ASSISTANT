@@ -410,6 +410,16 @@
                 <input type="text" id="carrierCheckInput" placeholder="UNNO 4자리를 입력하세요 (예: 3480)">
                 <button class="btn accent2" id="carrierCheckBtn">선적가부 조회</button>
             </div>
+            <div class="carrier-pick" id="carrierPick">
+                <div class="carrier-pick-head">
+                    <span class="carrier-pick-label">함께 조회할 선사</span>
+                    <span class="carrier-pick-hint">SKR/HAL은 항상 표시 · 체크한 선사의 선적가부가 함께 나옵니다</span>
+                    <button type="button" class="carrier-pick-all" id="carrierPickAll">전체 선택</button>
+                </div>
+                <div class="carrier-pick-list" id="carrierPickList">
+                    <span class="carrier-pick-loading">선사 목록을 불러오는 중…</span>
+                </div>
+            </div>
             <div class="carrier-route-row">
                 <div class="carrier-route-field">
                     <label for="carrierPol">선적지 (POL)</label>
