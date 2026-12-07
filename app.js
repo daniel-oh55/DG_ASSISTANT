@@ -6561,11 +6561,15 @@ function fqRenderText(str) {
   return html;
 }
 function fqToast(msg, type) {
-  const t = document.getElementById('fqToast');
+  let t = document.getElementById('fqToast');
+  if (!t) { t = document.createElement('div'); t.id = 'fqToast'; }
+  // 원래 FAQ 탭(section.tab-content) 안에 있어 다른 탭에서는 통째로 숨겨졌음 → 항상 body 바로 아래에 둔다
+  if (t.parentElement !== document.body) document.body.appendChild(t);
   t.textContent = msg;
   t.className = 'fq-toast show' + (type ? ' ' + type : '');
+  t.setAttribute('role', 'status');
   clearTimeout(window._fqToastTimer);
-  window._fqToastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  window._fqToastTimer = setTimeout(() => t.classList.remove('show'), type === 'warn' ? 4200 : 3000);
 }
 
 // 자동 초기화 + 사이드바 메뉴 → 모듈 내부 탭 연동
@@ -6639,6 +6643,7 @@ async function dgLogin(id, pw) {
     try {
       const r = await dgApi('login', { id, password: pw });
       dgCurrentUser = r.user;
+      dgRememberLogin(id, pw, r.user);
       const pwEl = document.getElementById('dgLoginPw'); if (pwEl) pwEl.value = '';
       await dgLoadMembers();
       if (typeof dgApplyReportAccess === 'function') dgApplyReportAccess();
@@ -6915,7 +6920,28 @@ function dgUpdateAuthUI() {
 }
 function dgCloseModals() { document.querySelectorAll('.dg-modal').forEach(m => m.hidden = true); }
 function dgShowModal(id) { dgCloseModals(); const m = document.getElementById(id); if (m) m.hidden = false; }
-function dgShowLogin() { dgShowModal('dgLoginModal'); const i = document.getElementById('dgLoginId'); if (i) setTimeout(() => i.focus(), 60); }
+// ── ID/비밀번호 기억하기 ──
+//  · ID: 이 기기의 localStorage 에 저장(체크박스). 비밀번호는 앱이 저장하지 않고,
+//    로그인 성공 시 브라우저의 비밀번호 관리자에게 '저장' 요청(Chrome/Edge: PasswordCredential, 그 외: form 자동 저장 팝업)
+const DG_SAVED_ID_KEY = 'dg_saved_login_id_v1';
+function dgSavedId() { try { return localStorage.getItem(DG_SAVED_ID_KEY) || ''; } catch (e) { return ''; } }
+function dgRememberLogin(id, pw, user) {
+  const chk = document.getElementById('dgRememberId');
+  const on = !!(chk && chk.checked);
+  try { if (on) localStorage.setItem(DG_SAVED_ID_KEY, id); else localStorage.removeItem(DG_SAVED_ID_KEY); } catch (e) {}
+  if (on && window.PasswordCredential && navigator.credentials && navigator.credentials.store) {
+    try { navigator.credentials.store(new PasswordCredential({ id, password: pw, name: (user && user.name) || id })).catch(() => {}); } catch (e) {}
+  }
+}
+function dgShowLogin() {
+  dgShowModal('dgLoginModal');
+  const saved = dgSavedId();
+  const idEl = document.getElementById('dgLoginId'), chk = document.getElementById('dgRememberId');
+  if (chk) chk.checked = !!saved;
+  if (idEl && saved && !idEl.value) idEl.value = saved;
+  const focusEl = (idEl && idEl.value) ? document.getElementById('dgLoginPw') : idEl;   // ID가 채워져 있으면 비밀번호 칸으로
+  if (focusEl) setTimeout(() => focusEl.focus(), 60);
+}
 function dgShowSignup() { dgShowModal('dgSignupModal'); const i = document.getElementById('dgSuCompany'); if (i) setTimeout(() => i.focus(), 60); }
 function dgShowForgot() {
   dgShowModal('dgForgotModal');
@@ -7043,13 +7069,13 @@ function dgBindAuth() {
   const doFindId = () => dgFindId(val('dgFiName'));
   const doReset = () => dgResetPassword(val('dgRsPw'), val('dgRsPw2'));
   const click = (id, fn) => { const e = document.getElementById(id); if (e) e.addEventListener('click', fn); };
-  click('dgLoginSubmit', doLogin);
+  const loginForm = document.getElementById('dgLoginForm');
+  if (loginForm) loginForm.addEventListener('submit', e => { e.preventDefault(); doLogin(); });
   click('dgSignupSubmit', () => dgSignup(val('dgSuCompany'), val('dgSuName'), val('dgSuId'), val('dgSuEmail'), val('dgSuPw')));
   click('dgForgotSubmit', doForgot);
   click('dgFindIdSubmit', doFindId);
   click('dgResetSubmit', doReset);
   const enter = (ids, fn) => ids.forEach(id => { const e = document.getElementById(id); if (e) e.addEventListener('keydown', ev => { if (ev.key === 'Enter') fn(); }); });
-  enter(['dgLoginId', 'dgLoginPw'], doLogin);
   enter(['dgFpId', 'dgFpEmail'], doForgot);
   enter(['dgFiName'], doFindId);
   enter(['dgRsPw', 'dgRsPw2'], doReset);

@@ -6043,3 +6043,9 @@ body { top: 0 !important; position: static !important; }
 .cu-history-list { padding: 0 14px 10px; }
 .cu-hrow { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 9px 0; border-top: 1px solid #f1f5f9; font-size: 13.5px; }
 .cu-hrow small { display: block; color: #64748b; font-size: 12px; margin-top: 2px; }
+
+/* ── 로그인: ID/비밀번호 기억하기 체크박스 + 알림 가독성 ── */
+.dg-remember { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 13px; cursor: pointer; user-select: none; }
+.dg-remember input { width: 16px; height: 16px; accent-color: #2EC4B6; cursor: pointer; }
+.dg-remember small { opacity: .65; }
+.fq-toast { font-size: 14px; padding: 12px 22px; max-width: min(92vw, 420px); line-height: 1.4; box-shadow: 0 10px 28px rgba(0,0,0,0.35); }
