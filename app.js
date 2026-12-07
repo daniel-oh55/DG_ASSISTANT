@@ -921,17 +921,19 @@ const data = result.data || [];
             return;
         }
 
-        // 결과가 여러 개일 경우 가장 첫 번째 항목을 사용 (또는 추후 리스트 선택 기능 추가 가능)
-        const item = data[0];
-        console.log(`[Lookup] Success:`, item);
+        // 같은 UN 번호에 포장등급(PG)·품목별로 여러 행이 있을 수 있다 (예: UN1993 = PG I / II / III, 한도·적재 구분이 서로 다름).
+        // 첫 행만 보여 주면 다른 등급의 값을 잘못 읽게 되므로, 항목이 여러 개면 선택 버튼을 함께 표시한다.
+        console.log(`[Lookup] Success:`, data);
+        const pgOf = it => mzClean(it['Packing Group'] != null ? it['Packing Group'] : it.PG);
 
+        const renderDetail = (item) => {
         // 데이터 정제 및 매핑
         const res = {
             name: mzClean(item.Name),
             unno: mzClean(item.UNNO),
             class: mzClean(item.Class),
             sub: mzClean(item.SUB),
-            pg: mzClean(item.PG),
+            pg: pgOf(item),   // DG_TABLE 의 열 이름은 'Packing Group' (예전 코드는 없는 이름 PG 를 읽어 항상 '-' 로 나왔음)
             sp: mzClean(item['Special Provisions']),
             lq: mzClean(item['Limited Quantities']),
             eq: mzClean(item['Excepted Quantities']),
@@ -950,7 +952,7 @@ const data = result.data || [];
 
         // ── HTML 렌더링 ──
         // [복원] 원본 데이터 배치 구조 + 시인성 강화 레이아웃
-view.innerHTML = `
+return `
     <div class="dg-detail-grid">
         <div class="grid-cell col-6 header-main">SUBSTANCE: ${res.name}</div>
 
@@ -1011,7 +1013,29 @@ view.innerHTML = `
         </div>
     </div>
 `;
-        
+        };   // renderDetail 끝
+
+        let variantBar = '';
+        if (data.length > 1) {
+            const esc = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            let labels = data.map(it => { const pg = pgOf(it); return pg !== '-' ? 'PG ' + pg : ''; });
+            const distinct = labels.every(l => l) && new Set(labels).size === labels.length;
+            if (!distinct) {   // 등급만으로 구분이 안 되면 품명 앞부분을 함께 표시
+                labels = data.map((it, i) => (i + 1) + '. ' + (labels[i] ? labels[i] + ' · ' : '') + mzClean(it.Name).slice(0, 34));
+            }
+            variantBar = `
+    <div class="dg-variant-bar">
+        <div class="dg-variant-note">⚠ UN ${esc(unno)} 은(는) 등록된 항목이 <b>${data.length}개</b>입니다. 포장등급(PG)·품목에 따라 한도(LQ/EQ)·적재 구분이 다르니 해당 항목을 선택해 확인하세요.</div>
+        <div class="dg-variant-chips">${labels.map((l, i) => `<button type="button" class="dg-variant-chip${i === 0 ? ' active' : ''}" data-dg-variant="${i}">${esc(l)}</button>`).join('')}</div>
+    </div>`;
+        }
+        view.innerHTML = variantBar + `<div id="dgDetailBody">${renderDetail(data[0])}</div>`;
+        view.querySelectorAll('[data-dg-variant]').forEach(btn => btn.addEventListener('click', () => {
+            view.querySelectorAll('[data-dg-variant]').forEach(b => b.classList.toggle('active', b === btn));
+            const body = document.getElementById('dgDetailBody');
+            if (body) body.innerHTML = renderDetail(data[Number(btn.dataset.dgVariant)]);
+        }));
+
         input.value = '';
     } catch (err) {
         console.error("Critical Error:", err);
@@ -3088,7 +3112,7 @@ function renderDgTableMatch(match) {
                 ${renderSdsField('Name', match.Name)}
                 ${renderSdsField('Class', match.Class)}
                 ${renderSdsField('SUB', match.SUB)}
-                ${renderSdsField('PG', match.PG)}
+                ${renderSdsField('PG', match['Packing Group'] != null ? match['Packing Group'] : match.PG)}
                 ${renderSdsField('Segregation', match.Segregation)}
             </div>
         </div>
