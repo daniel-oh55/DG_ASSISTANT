@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>IMDG Cloud Engine v3.1</title>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;600;800&family=JetBrains+Mono:wght@400;700&family=Noto+Sans+KR:wght@300;400;600&family=IBM+Plex+Sans+KR:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;600;800&family=JetBrains+Mono:wght@400;700&family=Noto+Sans+KR:wght@300;400;600&family=IBM+Plex+Sans+KR:wght@300;400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" media="print" onload="this.media='all'">
+    <!-- 위 글꼴 2개는 외부 서버에서 받아 온다. 그 서버가 느리거나 막힌 곳(일부 해외 사무소)에서도 화면·로그인이 먼저 뜨도록 '나중에 적용' 방식으로 불러옴 -->
     <script>
         (function () {
             try {
@@ -1062,6 +1063,8 @@
           <label class="dg-modal-label" for="dgLoginPw">비밀번호</label>
           <input type="password" id="dgLoginPw" name="password" class="dg-modal-input" autocomplete="current-password" placeholder="비밀번호">
           <label class="dg-remember"><input type="checkbox" id="dgRememberId"> <span>ID·비밀번호 기억하기 <small>(이 기기)</small></span></label>
+          <p class="dg-modal-caps" id="dgLoginCaps" hidden>⇪ Caps Lock 이 켜져 있습니다</p>
+          <p class="dg-modal-error" id="dgLoginError" role="alert" hidden></p>
           <button type="submit" class="dg-modal-submit" id="dgLoginSubmit">로그인</button>
         </form>
         <p class="dg-modal-foot"><button type="button" class="dg-modal-link" data-dg-go-forgot>비밀번호를 잊으셨나요?</button></p>
@@ -1224,7 +1227,8 @@
     <script src="shanghai_cas.js"></script>
     <script src="port_pic.js"></script>
     <!-- 대용량 스캔 PDF(예: UN38.3 TEST REPORT)를 첫 페이지 이미지로 렌더해 제조사 판독에 사용 -->
-    <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+    <!-- async: 외부 서버(jsdelivr)가 느리거나 막혀도 아래 app.js(로그인 포함)가 기다리지 않고 바로 실행되게 함. pdfjs 는 쓸 때 준비 여부를 확인함 -->
+    <script async src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
     <script src="app.js"></script>
     <script src="carrier_update.js"></script>
 
@@ -1237,7 +1241,8 @@
         );
       }
     </script>
-    <script src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>
+    <!-- async: 구글 번역 서버가 막힌 곳(예: 중국)에서 이 줄 때문에 화면 준비(로그인 버튼 표시)가 수십 초 늦어지던 문제 방지 -->
+    <script async src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>
     <script>
       (function () {
         var LANGS = { 'ko': '한국어', 'en': 'English', 'zh-CN': '中文', 'ja': '日本語', 'vi': 'Tiếng Việt', 'id': 'Bahasa Indonesia', 'th': 'ภาษาไทย' };

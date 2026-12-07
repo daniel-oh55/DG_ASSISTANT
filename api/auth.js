@@ -25,15 +25,39 @@ class HttpError extends Error {
 const iso = () => new Date().toISOString();
 const str = v => (typeof v === 'string' ? v.trim() : '');
 
+// DB 통신이 순간적으로 끊기거나 늦는 일시 오류인지 — 값이 잘못됐거나(22·23) 문법 오류(42)인 '확정된 실패'와 구분
+function isTransientDbError(e) {
+  if (!e) return false;
+  const code = String(e.code || '');
+  if (/^(08|53|57|40)/.test(code) || /^PGRST00/.test(code)) return true;   // 연결·자원 부족·취소(시간 초과)·교착
+  if (code) return false;
+  return true;   // 코드가 없는 오류 = 네트워크 단계 실패(fetch failed·시간 초과 등)
+}
+
+// 일시 오류면 잠깐 쉬고 다시 시도(최대 3회). 조회와 '값 덮어쓰기' 수정에만 사용 — 여러 번 실행해도 결과가 같은 작업
+async function withRetry(fn) {
+  let lastErr;
+  for (let i = 0; i < 3; i++) {
+    if (i) await new Promise(r => setTimeout(r, 250 * i));
+    try { return await fn(); }
+    catch (e) { lastErr = e; if (!isTransientDbError(e)) break; }
+  }
+  throw lastErr;
+}
+
 async function findById(id) {
-  const { data, error } = await supabaseAdmin.from(TABLE).select('*').eq('id_lower', String(id).toLowerCase()).maybeSingle();
-  if (error) throw error;
-  return data;
+  return withRetry(async () => {
+    const { data, error } = await supabaseAdmin.from(TABLE).select('*').eq('id_lower', String(id).toLowerCase()).maybeSingle();
+    if (error) throw error;
+    return data;
+  });
 }
 
 async function update(id, patch) {
-  const { error } = await supabaseAdmin.from(TABLE).update(patch).eq('id', id);
-  if (error) throw error;
+  return withRetry(async () => {
+    const { error } = await supabaseAdmin.from(TABLE).update(patch).eq('id', id);
+    if (error) throw error;
+  });
 }
 
 // ID 찾기 결과용 마스킹: 앞 2글자(짧으면 1글자)만 보이고 나머지는 * (이메일 형태 ID는 @도메인 유지)
@@ -136,10 +160,17 @@ const actions = {
     const m = await findById(id);
     if (!m) { await A.dummyVerify(password); throw bad; }
     if (m.locked_until && new Date(m.locked_until) > new Date()) {
-      throw new HttpError(429, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요.');
+      const mins = Math.max(1, Math.ceil((new Date(m.locked_until).getTime() - Date.now()) / 60000));
+      throw new HttpError(429, '비밀번호를 여러 번 잘못 입력해 계정이 잠시 잠겼습니다. 약 ' + mins + '분 뒤 다시 시도하거나, 관리자에게 잠금 해제를 요청하세요.');
     }
 
-    const v = await A.verifyPassword(password, m.pwd_hash);
+    let v = await A.verifyPassword(password, m.pwd_hash);
+    let usedPw = password;
+    // 복사·붙여넣기로 앞뒤에 빈칸·줄바꿈이 딸려 온 경우(전달받은 임시 비밀번호 등) — 빈칸을 뗀 값으로 한 번 더 확인
+    if (!v.ok && password !== password.trim() && password.trim()) {
+      const v2 = await A.verifyPassword(password.trim(), m.pwd_hash);
+      if (v2.ok) { v = v2; usedPw = password.trim(); }
+    }
     if (!v.ok) {
       const fails = (m.fail_count || 0) + 1;
       const patch = { fail_count: fails };
@@ -154,13 +185,15 @@ const actions = {
       last_login_at: iso(), login_total: (m.login_total || 0) + 1,
       stats_since: m.stats_since || m.created_at || iso()
     };
-    if (v.legacy) patch.pwd_hash = await A.hashPassword(password);   // 구 SHA-256 → scrypt 자동 업그레이드
-    await update(m.id, patch);
+    if (v.legacy) patch.pwd_hash = await A.hashPassword(usedPw);   // 구 SHA-256 → scrypt 자동 업그레이드
+    // 비밀번호는 이미 맞았다 — 접속 기록 저장이 일시 오류로 실패해도 로그인은 그대로 진행(기록은 다음 로그인 때 다시 저장됨)
+    try { await update(m.id, patch); }
+    catch (e) { console.error('[auth/login] post-login record update failed (login continues):', e && (e.message || e)); }
 
     A.setSessionCookie(req, res, m.id);
     return {
       user: sessionUser(m),
-      needs: { email: !m.email, password: password.length < MIN_PW }   // 로그인 후 계정 정보 보완 안내용
+      needs: { email: !m.email, password: usedPw.length < MIN_PW }   // 로그인 후 계정 정보 보완 안내용
     };
   },
 
@@ -393,7 +426,9 @@ module.exports = async function handler(req, res) {
       if (origin) {
         let host = '';
         try { host = new URL(origin).host; } catch (e) { /* 아래에서 거부 */ }
-        if (host !== req.headers.host) throw new HttpError(403, 'forbidden origin');
+        // 일부 환경(사내 포털 안의 창·보안 프로그램)은 Origin 을 'null' 로 보낸다 → 브라우저가 직접 붙이는(페이지 스크립트가 못 바꾸는) Sec-Fetch-Site 로 같은 사이트 요청인지 확인
+        const sameOriginByBrowser = origin === 'null' && req.headers['sec-fetch-site'] === 'same-origin';
+        if (host !== req.headers.host && !sameOriginByBrowser) throw new HttpError(403, '보안 확인에 실패했습니다. 페이지를 새로고침(F5)한 뒤 다시 시도해 주세요.');
       }
       action = String((req.body || {}).action || '');
     } else {
@@ -406,6 +441,6 @@ module.exports = async function handler(req, res) {
   } catch (err) {
     if (err instanceof HttpError) return res.status(err.status).json({ ok: false, message: err.message });
     console.error('[api/auth] error:', err);
-    return res.status(500).json({ ok: false, message: '서버 오류가 발생했습니다.' });
+    return res.status(500).json({ ok: false, message: '서버에 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.' });
   }
 };

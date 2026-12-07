@@ -152,6 +152,7 @@
   }
 
   async function inspectPdf(bytes) {
+    if (window.dgWaitPdfjs) await window.dgWaitPdfjs();   // pdf.js 는 뒤에서 불러오므로, 아직 덜 받아졌으면 잠깐 기다림
     if (!window.pdfjsLib) return { pages: 1, unnos: null };
     try { pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'; } catch (e) { /* 무시 */ }
     const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;

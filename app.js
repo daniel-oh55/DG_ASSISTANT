@@ -5454,7 +5454,7 @@ async function fqDraftReply() {
       for (const att of fqEmailAttachments) {
         if (att.tooBig || !att.b64) {   // 용량 초과(서버 4.5MB 한도) → 첫 페이지 이미지로 렌더해 분석 재시도
           let done = false;
-          if (att.bytes && window.pdfjsLib) {
+          if (att.bytes && await dgWaitPdfjs()) {
             try {
               const jpg = await fqPdfToJpeg(att.bytes, 2, 1500);
               const ar = await fetch('/api/analyze-sds', {
@@ -5596,7 +5596,20 @@ function fqCollectPdfAttachments(atts) {
   return out.slice(0, 4);
 }
 // 대용량/이미지 PDF를 pdf.js로 앞 N페이지를 1장의 JPEG(base64, 접두어 제외)로 렌더 — 제조사 판독용
+// pdf.js 는 화면·로그인 표시를 막지 않도록 뒤에서(async) 불러온다 → 쓰기 직전에 아직 덜 받아졌으면 잠깐(최대 10초) 기다림
+function dgWaitPdfjs(maxMs) {
+  return new Promise(resolve => {
+    const t0 = Date.now();
+    (function poll() {
+      if (window.pdfjsLib) return resolve(true);
+      if (Date.now() - t0 >= (maxMs || 10000)) return resolve(false);
+      setTimeout(poll, 150);
+    })();
+  });
+}
+window.dgWaitPdfjs = dgWaitPdfjs;
 async function fqPdfToJpeg(bytes, maxPages, maxW) {
+  await dgWaitPdfjs();
   if (!window.pdfjsLib) throw new Error('pdfjs 미로드');
   try { pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'; } catch (_) {}
   const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
@@ -6569,7 +6582,9 @@ function fqToast(msg, type) {
   t.className = 'fq-toast show' + (type ? ' ' + type : '');
   t.setAttribute('role', 'status');
   clearTimeout(window._fqToastTimer);
-  window._fqToastTimer = setTimeout(() => t.classList.remove('show'), type === 'warn' ? 4200 : 3000);
+  // 경고·실패 문구는 읽을 시간을 더 줌(글자 수에 비례, 최대 9초)
+  const ms = type === 'warn' ? Math.min(9000, 3500 + String(msg || '').length * 60) : 3000;
+  window._fqToastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 
 // 자동 초기화 + 사이드바 메뉴 → 모듈 내부 탭 연동
@@ -6583,6 +6598,7 @@ const DG_MIN_PW = 3;       // 비밀번호 최소 길이 (서버 api/auth.js 의
 const DG_DELETE_IDS = ['wtlee'];    // 회원 '삭제' 가능 ID — 관리자여도 이 계정 외에는 삭제 불가(오삭제 방지, 서버도 동일 검사: MEMBER_DELETE_IDS)
 let dgMembers = [];        // 관리자 회원관리 화면용 (관리자 로그인 시에만 채워짐)
 let dgCurrentUser = null;
+let dgAuthEpoch = 0;       // 로그인·로그아웃할 때마다 +1 — 그 전에 보낸 '로그인 상태 확인' 응답이 늦게 도착해 방금 한 로그인을 덮어쓰지 못하게 함
 let dgResetToken = '';     // 이메일 링크(?reset=...)로 들어온 재설정 토큰
 
 function dgIsAuthed() { return !!dgCurrentUser; }
@@ -6591,16 +6607,45 @@ function dgIsAdmin() { return !!dgCurrentUser && dgCurrentUser.role === 'admin';
 function dgCanDeleteMember() { return !!dgCurrentUser && DG_DELETE_IDS.includes(String(dgCurrentUser.id || '').toLowerCase()); }
 
 // 서버 호출 — 실패하면 서버 메시지를 담은 Error를 던짐
+//  · 응답이 너무 늦으면(15초) 끊고 안내 — 버튼이 '처리 중'에서 멈춰 있지 않게
+//  · 통신이 잠깐 끊기거나 서버가 일시 오류(5xx)를 내면, 다시 보내도 안전한 요청(로그인 등)만 자동으로 한 번 더 시도
+//  · 브라우저 원문 오류(Failed to fetch 등) 대신 우리말 안내를 보여 줌
+const DG_RETRY_ACTIONS = ['login', 'logout', 'admin-list'];
+const dgSleep = ms => new Promise(r => setTimeout(r, ms));
+async function dgFetchJson(url, opts, timeoutMs) {
+  const ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs || 15000) : null;
+  try {
+    const res = await fetch(url, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, ctl ? { signal: ctl.signal } : {}));
+    let data = null;
+    try { data = await res.json(); } catch (e) {}
+    return { res, data };
+  } finally { if (timer) clearTimeout(timer); }
+}
 async function dgApi(action, payload) {
-  const res = await fetch(DG_AUTH_API, {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(Object.assign({ action }, payload || {}))
-  });
-  let data = null;
-  try { data = await res.json(); } catch (e) {}
-  if (!res.ok || !data || !data.ok) throw new Error((data && data.message) || ('요청 실패 (HTTP ' + res.status + ')'));
-  return data;
+  const body = JSON.stringify(Object.assign({ action }, payload || {}));
+  const tries = DG_RETRY_ACTIONS.includes(action) ? 2 : 1;
+  let lastErr = null;
+  for (let i = 0; i < tries; i++) {
+    if (i) await dgSleep(800);
+    let r;
+    try {
+      r = await dgFetchJson(DG_AUTH_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    } catch (e) {
+      lastErr = new Error(navigator.onLine === false
+        ? '인터넷에 연결되어 있지 않습니다. 연결을 확인한 뒤 다시 시도해 주세요.'
+        : '서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      lastErr.dgTransient = true;
+      continue;
+    }
+    if (r.res.ok && r.data && r.data.ok) return r.data;
+    const transient = !r.data || r.res.status >= 500;   // 서버가 답을 못 준 경우(일시 오류) — 비밀번호 틀림 같은 '확정된 답'과 구분
+    lastErr = new Error((r.data && r.data.message) || ('서버가 잠시 응답하지 않습니다. 잠시 후 다시 시도해 주세요. (HTTP ' + r.res.status + ')'));
+    lastErr.status = r.res.status;
+    lastErr.dgTransient = transient;
+    if (!transient) break;
+  }
+  throw lastErr;
 }
 
 async function dgLoadMembers() {
@@ -6609,13 +6654,42 @@ async function dgLoadMembers() {
   catch (e) { dgMembers = []; }
 }
 
+// 로그인 상태 확인 — 로그인돼 있으면 회원 정보, 아니면 null. 통신 문제로 '확인 자체를 못 한' 경우는 예외를 던져 구분한다
+async function dgFetchMe() {
+  const r = await dgFetchJson(DG_AUTH_API + '?action=me', {}, 8000);
+  if (!r.data || r.res.status >= 500) throw new Error('me HTTP ' + r.res.status);
+  return (r.data.ok && r.data.user) ? r.data.user : null;
+}
 async function dgRestoreSession() {
-  try {
-    const res = await fetch(DG_AUTH_API + '?action=me', { credentials: 'same-origin' });
-    const data = await res.json();
-    dgCurrentUser = (data && data.ok && data.user) ? data.user : null;
-  } catch (e) { dgCurrentUser = null; }
+  const epoch = dgAuthEpoch;
+  let known = false, user = null;
+  for (let i = 0; i < 2 && !known; i++) {      // 통신이 잠깐 끊겼다고 곧바로 '로그아웃 상태'로 보이지 않게 한 번 더 확인
+    if (i) await dgSleep(700);
+    try { user = await dgFetchMe(); known = true; } catch (e) {}
+  }
+  if (epoch === dgAuthEpoch) {                 // 확인하는 사이에 직접 로그인·로그아웃했으면 그 결과를 덮어쓰지 않음
+    dgCurrentUser = known ? user : null;
+    if (!known) dgSessionRecheck(0);
+  }
   try { localStorage.removeItem('dg_auth_user_v1'); } catch (e) {}   // 구 방식(localStorage 세션) 잔여 정보 정리
+}
+// 접속 직후 통신 문제로 로그인 상태를 확인하지 못했을 때 — 잠시 뒤 조용히 다시 확인해, 로그인돼 있으면 화면에 반영
+function dgSessionRecheck(n) {
+  const waits = [5000, 15000, 40000];
+  if (n >= waits.length) return;
+  const epoch = dgAuthEpoch;
+  setTimeout(async () => {
+    if (epoch !== dgAuthEpoch || dgCurrentUser) return;
+    let u;
+    try { u = await dgFetchMe(); } catch (e) { return dgSessionRecheck(n + 1); }
+    if (!u || epoch !== dgAuthEpoch || dgCurrentUser) return;
+    dgCurrentUser = u;
+    try {
+      await dgLoadMembers();
+      dgUpdateAuthUI(); dgAutofillForms(); dgUpdateMemberBadge();
+      if (typeof dgApplyReportAccess === 'function') dgApplyReportAccess();
+    } catch (e) { console.error('[dg] session recheck UI:', e); }
+  }, waits[n]);
 }
 
 // 관리자 문의처 — 마우스를 올리거나 클릭(터치)하면 담당자가 표시되는 '관리자' 링크
@@ -6637,26 +6711,48 @@ async function dgBusy(btn, label, fn) {
   }
 }
 
+// 로그인 창 안에 실패 사유를 계속 보여 줌 — 화면 구석 알림은 금방 사라져 놓치기 쉬움
+function dgLoginMsg(msg) {
+  const el = document.getElementById('dgLoginError');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.hidden = !msg;
+}
 async function dgLogin(id, pw) {
   id = (id || '').trim();
-  if (!id || !pw) { fqToast('ID와 비밀번호를 입력하세요', 'warn'); return; }
+  if (!id || !pw) { dgLoginMsg('ID와 비밀번호를 입력하세요.'); fqToast('ID와 비밀번호를 입력하세요', 'warn'); return; }
   return dgBusy(document.getElementById('dgLoginSubmit'), '로그인 중…', async () => {
-    try {
-      const r = await dgApi('login', { id, password: pw });
-      dgCurrentUser = r.user;
-      dgRememberLogin(id, pw, r.user);
-      const pwEl = document.getElementById('dgLoginPw'); if (pwEl) pwEl.value = '';
-      await dgLoadMembers();
-      if (typeof dgApplyReportAccess === 'function') dgApplyReportAccess();
-      dgUpdateAuthUI(); dgCloseModals(); dgAutofillForms(); dgUpdateMemberBadge();
-      fqToast('✓ ' + (dgCurrentUser.name || dgCurrentUser.id) + '님 로그인되었습니다', 'success');
-      if (r.needs && (r.needs.email || r.needs.password)) dgShowAccount(r.needs);   // 이메일 미등록·짧은 비밀번호 보완 안내
-    } catch (e) { fqToast(e.message, 'warn'); }
+    dgLoginMsg('');
+    let r;
+    try { r = await dgApi('login', { id, password: pw }); }
+    catch (e) {
+      const msg = (e && e.message) || '로그인하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+      dgLoginMsg(msg); fqToast(msg, 'warn');
+      const pwEl = document.getElementById('dgLoginPw');
+      if (pwEl && !(e && e.dgTransient)) { try { pwEl.focus(); pwEl.select(); } catch (_) {} }   // 틀린 경우 바로 다시 입력할 수 있게
+      return;
+    }
+    // 여기부터는 로그인 성공 — 화면 갱신 중 어느 한 단계가 실패해도 로그인 자체가 실패한 것처럼 보이지 않게 단계별로 처리
+    dgAuthEpoch++;
+    dgCurrentUser = r.user;
+    const step = fn => { try { return fn(); } catch (e) { console.error('[dg] after-login step:', e); } };
+    step(() => dgRememberLogin(id, pw, r.user));   // ID 기억하기 · 브라우저 비밀번호 저장 요청
+    step(() => { const pwEl = document.getElementById('dgLoginPw'); if (pwEl) pwEl.value = ''; });
+    step(() => dgUpdateAuthUI());
+    step(() => dgCloseModals());
+    try { await dgLoadMembers(); } catch (e) { console.error('[dg] after-login members:', e); }
+    step(() => { if (typeof dgApplyReportAccess === 'function') dgApplyReportAccess(); });
+    step(() => dgUpdateAuthUI());
+    step(() => dgAutofillForms());
+    step(() => dgUpdateMemberBadge());
+    step(() => fqToast('✓ ' + (dgCurrentUser.name || dgCurrentUser.id) + '님 로그인되었습니다', 'success'));
+    step(() => { if (r.needs && (r.needs.email || r.needs.password)) dgShowAccount(r.needs); });   // 이메일 미등록·짧은 비밀번호 보완 안내
   });
 }
 
 async function dgLogout() {
   try { await dgApi('logout'); } catch (e) {}
+  dgAuthEpoch++;
   dgCurrentUser = null;
   dgMembers = [];
   dgUpdateAuthUI();
@@ -6936,6 +7032,7 @@ function dgRememberLogin(id, pw, user) {
 }
 function dgShowLogin() {
   dgShowModal('dgLoginModal');
+  dgLoginMsg('');   // 이전에 보였던 실패 안내 지움
   const saved = dgSavedId();
   const idEl = document.getElementById('dgLoginId'), chk = document.getElementById('dgRememberId');
   if (chk) chk.checked = !!saved;
@@ -7076,7 +7173,16 @@ function dgBindAuth() {
   click('dgForgotSubmit', doForgot);
   click('dgFindIdSubmit', doFindId);
   click('dgResetSubmit', doReset);
-  const enter = (ids, fn) => ids.forEach(id => { const e = document.getElementById(id); if (e) e.addEventListener('keydown', ev => { if (ev.key === 'Enter') fn(); }); });
+  // 한글 입력 중(글자 조합 중) 누른 Enter 는 글자 확정용이라 제출로 치지 않음 — 조합 중 제출하면 ID 가 덜 입력된 채 전송됨
+  const enter = (ids, fn) => ids.forEach(id => { const e = document.getElementById(id); if (e) e.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) fn(); }); });
+  // 로그인 창 — Caps Lock 이 켜져 있으면 알려 줌(대·소문자 구분 때문에 비밀번호가 틀리는 흔한 원인)
+  const capsEl = document.getElementById('dgLoginCaps'), loginPw = document.getElementById('dgLoginPw');
+  if (capsEl && loginPw) {
+    const caps = ev => { try { if (ev.getModifierState) capsEl.hidden = !ev.getModifierState('CapsLock'); } catch (e) {} };
+    loginPw.addEventListener('keydown', caps);
+    loginPw.addEventListener('keyup', caps);
+    loginPw.addEventListener('blur', () => { capsEl.hidden = true; });
+  }
   enter(['dgFpId', 'dgFpEmail'], doForgot);
   enter(['dgFiName'], doFindId);
   enter(['dgRsPw', 'dgRsPw2'], doReset);
