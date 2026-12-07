@@ -6579,6 +6579,7 @@ function fqToast(msg, type) {
 //   회원 데이터: Supabase public.dg_members (서비스 롤 전용, 브라우저에서 직접 접근 불가)
 // ════════════════════════════════════════════════════════════════
 const DG_AUTH_API = '/api/auth';
+const DG_MIN_PW = 3;       // 비밀번호 최소 길이 (서버 api/auth.js 의 MIN_PW 와 같게 유지)
 const DG_DELETE_IDS = ['wtlee'];    // 회원 '삭제' 가능 ID — 관리자여도 이 계정 외에는 삭제 불가(오삭제 방지, 서버도 동일 검사: MEMBER_DELETE_IDS)
 let dgMembers = [];        // 관리자 회원관리 화면용 (관리자 로그인 시에만 채워짐)
 let dgCurrentUser = null;
@@ -6666,7 +6667,7 @@ async function dgLogout() {
 async function dgSignup(company, name, id, email, pw) {
   company = (company || '').trim(); name = (name || '').trim(); id = (id || '').trim(); email = (email || '').trim();
   if (!company || !name || !id || !email || !pw) { fqToast('모든 항목을 입력하세요', 'warn'); return; }
-  if (pw.length < 8) { fqToast('비밀번호는 8자 이상이어야 합니다', 'warn'); return; }
+  if (pw.length < DG_MIN_PW) { fqToast('비밀번호는 ' + DG_MIN_PW + '자 이상이어야 합니다', 'warn'); return; }
   return dgBusy(document.getElementById('dgSignupSubmit'), '가입 요청 중…', async () => {
     try {
       const r = await dgApi('signup', { company, name, id, email, password: pw });
@@ -6712,7 +6713,7 @@ async function dgFindId(name) {
 
 // 비밀번호 찾기 2단계 — 메일 링크로 들어와 새 비밀번호 설정
 async function dgResetPassword(pw, pw2) {
-  if (!pw || pw.length < 8) { fqToast('비밀번호는 8자 이상이어야 합니다', 'warn'); return; }
+  if (!pw || pw.length < DG_MIN_PW) { fqToast('비밀번호는 ' + DG_MIN_PW + '자 이상이어야 합니다', 'warn'); return; }
   if (pw !== pw2) { fqToast('비밀번호 확인이 일치하지 않습니다', 'warn'); return; }
   return dgBusy(document.getElementById('dgResetSubmit'), '변경 중…', async () => {
     try {
@@ -6758,7 +6759,7 @@ function dgShowAccount(needs) {
   if (hint) {
     const msgs = [];
     if (needs && needs.email) msgs.push('비밀번호 분실 시 메일로 재설정할 수 있도록 이메일을 등록해 주세요.');
-    if (needs && needs.password) msgs.push('현재 비밀번호가 짧습니다. 8자 이상으로 변경하는 것을 권장합니다.');
+    if (needs && needs.password) msgs.push('현재 비밀번호가 너무 짧습니다. ' + DG_MIN_PW + '자 이상으로 변경해 주세요.');
     hint.textContent = msgs.length ? msgs.join(' ') : '비밀번호를 잊으면 아래 이메일로 재설정 링크가 발송됩니다. 수정하려면 각 항목 오른쪽의 연필 버튼을 누르세요.';
   }
   if (needs && needs.email) dgAcOpen('email');
@@ -6778,7 +6779,7 @@ async function dgAcSave(field, btn) {
   } else if (field === 'password') {
     const cur = val('dgAcCur'), nw = val('dgAcNew'), nw2 = val('dgAcNew2');
     if (!cur) { fqToast('현재 비밀번호를 입력하세요', 'warn'); return; }
-    if (nw.length < 8) { fqToast('새 비밀번호는 8자 이상이어야 합니다', 'warn'); return; }
+    if (nw.length < DG_MIN_PW) { fqToast('새 비밀번호는 ' + DG_MIN_PW + '자 이상이어야 합니다', 'warn'); return; }
     if (nw !== nw2) { fqToast('새 비밀번호 확인이 일치하지 않습니다', 'warn'); return; }
     action = 'update-account'; payload = { currentPassword: cur, newPassword: nw }; doneMsg = '✓ 비밀번호 변경 완료';
   } else return;
@@ -6822,9 +6823,9 @@ async function dgDeleteMember(id, btn) {
 // 비밀번호 초기화 (관리자) — 이메일 미등록 기존 회원이 비밀번호를 잊었을 때. 임시 비밀번호를 정해 본인에게 전달
 async function dgResetMemberPassword(id, btn) {
   if (!dgIsAdmin()) { fqToast('관리자만 초기화할 수 있습니다', 'warn'); return; }
-  const pw = prompt(id + ' 회원의 임시 비밀번호를 입력하세요 (8자 이상, ID와 달라야 함).\n초기화하면 이 회원의 기존 로그인은 모두 풀리고, 잠금도 해제됩니다.');
+  const pw = prompt(id + ' 회원의 임시 비밀번호를 입력하세요 (' + DG_MIN_PW + '자 이상, ID와 달라야 함).\n초기화하면 이 회원의 기존 로그인은 모두 풀리고, 잠금도 해제됩니다.');
   if (pw === null) return;
-  if (pw.length < 8) { fqToast('임시 비밀번호는 8자 이상이어야 합니다', 'warn'); return; }
+  if (pw.length < DG_MIN_PW) { fqToast('임시 비밀번호는 ' + DG_MIN_PW + '자 이상이어야 합니다', 'warn'); return; }
   if (!confirm(id + ' 비밀번호를 초기화하시겠습니까?')) return;
   return dgMemberAction(btn, '초기화 중…', async () => {
     try { const r = await dgApi('admin-reset-password', { id, password: pw }); fqToast('✓ ' + (r.message || '초기화 완료'), 'success'); }

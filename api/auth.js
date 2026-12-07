@@ -7,7 +7,7 @@ const { mailConfigured, sendMail } = require('./_mail');
 //   세션: httpOnly 쿠키(dg_session, HMAC 서명). 권한(role)은 매 요청마다 DB에서 확인.
 
 const TABLE = 'dg_members';
-const MIN_PW = 8;
+const MIN_PW = 3;   // 비밀번호 최소 길이 (가입·재설정·변경·관리자 초기화 공통)
 const MAX_PW = 100;
 const MAX_FAILS = 5;
 const LOCK_MIN = 10;
