@@ -480,9 +480,13 @@ function calcPairSeg(a, b) {
               const row = REF.segTable[target];
               if (!row || row[otherClass] === undefined) continue;
               const resolved = row[otherClass];
-              if (resolved === 'X') addReason(0, `${code} (UN${holder.UNNO}): as for class ${sg.target} ↔ ${otherClass}: 격리적용없음`);
-              else if (resolved === '*') addReason('*', `${code} (UN${holder.UNNO}): as for class ${sg.target} ↔ ${otherClass}: Class 1 특수규정 (*)`);
-              else if (typeof resolved === 'number') addReason(resolved, `${code} (UN${holder.UNNO}): as for class ${sg.target} ↔ ${otherClass}: Seg ${resolved}`);
+              // 예: UN2308 은 Class 8 이지만 IMDG 위험물 목록이 SG6(= Class 5.1 과 같게 격리)을 지정 — 급 인식 오류가 아님을 화면에 밝힌다
+              const asFor = normalizeClass(holder.Class) === target
+                ? `${code} (UN${holder.UNNO}): Class ${sg.target} 기준 →`
+                : `${code} (UN${holder.UNNO}): Class ${holder.Class} 품목이지만 IMDG 품목별 격리코드 ${code}(Class ${sg.target} 과 같게 격리) 적용 →`;
+              if (resolved === 'X') addReason(0, `${asFor} ${sg.target} ↔ ${otherClass}: 격리적용없음`);
+              else if (resolved === '*') addReason('*', `${asFor} ${sg.target} ↔ ${otherClass}: Class 1 특수규정 (*)`);
+              else if (typeof resolved === 'number') addReason(resolved, `${asFor} ${sg.target} ↔ ${otherClass}: Seg ${resolved}`);
             }
           }
           continue;
