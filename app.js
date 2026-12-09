@@ -722,6 +722,7 @@ function render() {
 
   panel.innerHTML = `
     <div class="seg-panel">
+      ${imdgNextSegHtml(entries)}
       <div class="seg-panel-header">
         <span style="font-family:'Space Mono',monospace;font-size:13px;text-transform:uppercase;letter-spacing:2px;color:var(--muted)">
           SEGREGATION ANALYSIS
@@ -915,7 +916,8 @@ if (!response.ok || !result.ok) {
     throw new Error(result.message || 'DG 상세조회 실패');
 }
 
-const data = result.data || [];
+let data = result.data || [];
+        if (!data.length) data = imdgNextRows(unno).filter(r => r._new);   // DB(42-24)에는 없고 다음 판(43-26)에서 새로 생기는 번호
 
         // 결과가 없을 때 처리
         if (!data || data.length === 0) {
@@ -1033,7 +1035,7 @@ return `
         <div class="dg-variant-chips">${labels.map((l, i) => `<button type="button" class="dg-variant-chip${i === 0 ? ' active' : ''}" data-dg-variant="${i}">${esc(l)}</button>`).join('')}</div>
     </div>`;
         }
-        view.innerHTML = variantBar + `<div id="dgDetailBody">${renderDetail(data[0])}</div>`;
+        view.innerHTML = imdgNextUnHtml(unno) + variantBar + `<div id="dgDetailBody">${renderDetail(data[0])}</div>`;
         view.querySelectorAll('[data-dg-variant]').forEach(btn => btn.addEventListener('click', () => {
             view.querySelectorAll('[data-dg-variant]').forEach(b => b.classList.toggle('active', b === btn));
             const body = document.getElementById('dgDetailBody');
@@ -1078,6 +1080,52 @@ function formatDate(isoString) {
 }
 
 // HTML 표시용 이스케이프 처리
+// ── IMDG Code 다음 판(Amendment 43-26) 안내 ─────────────────────────────
+//   위험물 목록(DB)은 42-24 그대로 두고, 조회 화면에 «43-26 에서 바뀌는 내용»만 덧붙인다. 자료: imdg_next.js (공개 결의서 MSC.587(111))
+function imdgNextEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function imdgNextKey(unno) { const d = String(unno == null ? '' : unno).replace(/\D/g, ''); return d ? d.padStart(4, '0') : ''; }
+function imdgNextRows(unno) { const N = window.IMDG_NEXT, k = imdgNextKey(unno); return N && k ? N.rows.filter(r => r.UNNO === k) : []; }
+function imdgNextHead() { const N = window.IMDG_NEXT; return `IMDG Code ${N.edition} (Amendment ${N.amd}) — ${N.voluntary} 부터 선택 적용 · ${N.mandatory} 부터 의무`; }
+function imdgNextUnHtml(unno) {
+  const N = window.IMDG_NEXT, k = imdgNextKey(unno);
+  if (!N || !k) return '';
+  const e = imdgNextEsc, ch = N.un[k] || [], rows = imdgNextRows(k);
+  if (!ch.length && !rows.length) return '';
+  if (rows.some(r => r._new)) {
+    return `<div class="imdg-next"><div class="hd">🆕 UN ${e(k)} 은(는) 다음 판에서 새로 생기는 번호입니다</div>
+      <div>${e(imdgNextHead())}. 아래 내용은 새 판의 항목이며, 현행 판(Amendment 42-24)에는 이 번호가 없습니다.</div>
+      <div class="src">근거: ${e(N.source)}</div></div>`;
+  }
+  const li = ch.map(c => `<li>${c.pg ? '<b>PG ' + e(c.pg) + '</b> · ' : ''}${e(c.ko)}</li>`);
+  rows.forEach(r => li.push(`<li><b>새 PG ${e(r['Packing Group'])} 줄</b> · ${e(r.Name)} · 특별규정 ${e(r['Special Provisions'])} · LQ ${e(r['Limited Quantities'])} · EQ ${e(r['Excepted Quantities'])} · ${e(r['Stowage and Handling'])} · ${e(r['Properties and Observations'])}</li>`));
+  return `<div class="imdg-next"><div class="hd">📌 다음 판에서 바뀌는 내용 — UN ${e(k)}</div>
+    <div>${e(imdgNextHead())}. 아래 조회 결과는 현행 판(Amendment 42-24) 기준입니다.</div>
+    <ul>${li.join('')}</ul><div class="src">근거: ${e(N.source)}</div></div>`;
+}
+function imdgNextSpHtml(spNo) {
+  const N = window.IMDG_NEXT, k = String(spNo == null ? '' : spNo).replace(/\D/g, '');
+  if (!N || !k) return '';
+  const e = imdgNextEsc;
+  let body = '';
+  if (N.sp_new[k]) body = `<div class="hd">🆕 SP ${e(k)} — 다음 판에서 새로 생기는 특별규정</div><div>${e(imdgNextHead())}</div><pre>${e(N.sp_new[k])}</pre>`;
+  else if (N.sp_deleted.indexOf(k) >= 0) body = `<div class="hd">📌 SP ${e(k)} — 다음 판에서 삭제됩니다</div><div>${e(imdgNextHead())}</div>`;
+  else if (N.sp_amended[k]) body = `<div class="hd">📌 SP ${e(k)} — 다음 판에서 바뀌는 내용</div><div>${e(imdgNextHead())}</div><ul><li>${e(N.sp_amended[k])}</li></ul>`;
+  return body ? `<div class="imdg-next" style="margin-top:14px">${body}<div class="src">근거: ${e(N.source)}</div></div>` : '';
+}
+function imdgNextSegHtml(entries) {
+  const N = window.IMDG_NEXT;
+  if (!N || !Array.isArray(entries)) return '';
+  const e = imdgNextEsc, seen = {}, li = [];
+  entries.forEach(it => {
+    const k = imdgNextKey(it && it.UNNO);
+    if (!k || seen[k]) return;
+    seen[k] = 1;
+    (N.un[k] || []).filter(c => c.seg).forEach(c => li.push(`<li><b>UN ${e(k)}</b>${c.pg ? ' (PG ' + e(c.pg) + ')' : ''} — ${e(c.ko)}</li>`));
+  });
+  return li.length ? `<div class="imdg-next" style="margin:14px 16px 0"><div class="hd">⚠ 다음 판부터 격리 판정이 달라질 수 있는 화물이 있습니다</div>
+    <div>${e(imdgNextHead())}. 아래 판정은 현행 판(Amendment 42-24) 기준입니다.</div><ul>${li.join('')}</ul></div>` : '';
+}
+
 function escapeHtml(value) {
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -1591,7 +1639,10 @@ async function openSpecialProvisionModal(spNo) {
         ${formatSpecialProvisionContent(item.content)}
     </div>
 `;
+        document.getElementById('spModalContent').insertAdjacentHTML('beforeend', imdgNextSpHtml(spNo));
     } catch (err) {
+        const nextSp = imdgNextSpHtml(spNo);   // DB(42-24)에 없는 43-26 신설 특별규정(410~413 · 980)
+        if (nextSp) { document.getElementById('spModalContent').innerHTML = nextSp; return; }
         console.error('SP 조회 오류:', err);
         document.getElementById('spModalContent').innerHTML = `
             <div class="error-msg">SP 조회 실패: ${escapeHtml(err.message || err)}</div>
